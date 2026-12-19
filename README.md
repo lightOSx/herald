@@ -21,3 +21,9 @@ Get it on CurseForge: search **Herald**.
 - Package for CurseForge: `powershell -File tools/package-addon.ps1 Herald` (writes `dist/Herald-<version>.zip`).
 
 Relay secrets (the Discord webhook URL, the admin token, the bot token) are never kept in this repo; they live in Cloudflare and a git-ignored `relay/.admin`.
+
+## Copyright
+
+© 2026 lightOSx. All rights reserved.
+
+The code is public so anyone can see exactly what the addon does, as Blizzard requires. That does not grant permission to copy, modify, redistribute or sell it. Download and play it freely from CurseForge.
