@@ -206,7 +206,7 @@ test("an entry already sent by the companion app is not posted twice", async () 
   const { env, call } = setup();
   env.DB.raw.prepare("INSERT INTO members (name, key_hash, created_at) VALUES ('Aldric Stormheart', 'abc', 0)").run();
   env.DB.raw.prepare(
-    "INSERT INTO entries (member_id, id, t, kind, data, received_at) VALUES (1, ?, ?, 'levels', '{}', ?)"
+    "INSERT INTO entries (feed, member_id, id, t, kind, data, received_at) VALUES ('home', 1, ?, ?, 'levels', '{}', ?)"
   ).run(`Aldric Stormheart-Stormheart-${T}-41`, T, NOW);
 
   const r = await call(submit(`HERALD1 1/1;@Aldric Stormheart~Stormheart;lv~${T}~41~34~Duskwood~~;lv~${T}~43~35~Duskwood~~`));
@@ -227,7 +227,7 @@ test("old entries are kept but not announced, and the reply says so", async () =
 
 test("refuses other servers, revoked accounts and text that isn't an update", async () => {
   const { env, call } = setup();
-  assert.match((await call(submit("HERALD1 1/1;", "other"))).body.data.content, /home server/);
+  assert.match((await call(submit("HERALD1 1/1;", "other"))).body.data.content, /isn't set up for this server/);
   assert.match((await call(submit("just some words here"))).body.data.content, /doesn't look like/);
 
   await call(submit(`HERALD1 1/1;@Ana~Stormheart;dt~${T}~1~10~Elwynn Forest~~`));

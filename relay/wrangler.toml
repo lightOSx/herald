@@ -13,7 +13,9 @@ RECAP_HOUR = "2"
 # The Herald Discord app (not secret). Each community running a relay puts its own here.
 DISCORD_APPLICATION_ID = "1583510551215214686"
 DISCORD_PUBLIC_KEY = "567017df77aa1bfd0950e83ee73e8139be1cbdb1000d9f689b7280a4e2956ba3"
-DISCORD_GUILD_ID = "1582874433666945076"
+# One feed per Discord server, "name:server id". The first is the home feed (webhook secret
+# DISCORD_WEBHOOK_URL); each other feed uses DISCORD_WEBHOOK_URL_<NAME> (see src/feeds.js).
+FEEDS = "paladins:1582874433666945076,emberlight:1583842516338348195"
 
 [[d1_databases]]
 binding = "DB"

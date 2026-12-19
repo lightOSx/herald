@@ -2,14 +2,19 @@
 // every 30 minutes and a recap each night. Runs on Cloudflare Workers (free plan).
 //
 // Secrets (set with `npx wrangler secret put NAME`, never stored in this repo):
-//   DISCORD_WEBHOOK_URL  the #activity-feed webhook
+//   DISCORD_WEBHOOK_URL  the home feed's #activity-feed webhook
+//   DISCORD_WEBHOOK_URL_<FEED>  each other feed's webhook (see feeds.js)
 //   ADMIN_TOKEN          lets the owner create and revoke member keys
-// Settings (wrangler.toml [vars]): RECAP_TIMEZONE, RECAP_HOUR, DISCORD_PUBLIC_KEY, DISCORD_GUILD_ID
+// Settings (wrangler.toml [vars]): RECAP_TIMEZONE, RECAP_HOUR, DISCORD_PUBLIC_KEY, FEEDS
 //
 // Members without the companion app can paste an update string with /heraldupdate in Discord;
 // Discord sends that to POST /v1/discord (see discord.js and update.js).
+//
+// Each Discord server has its own feed (feeds.js): entries are stored per feed, checked for
+// duplicates per feed, and rolled up and recapped per feed, so no feed sees another's members.
 
 import { buildRollup, buildRecap } from "./format.js";
+import { feedsFrom, feedForGuild, memberFeeds, cleanFeedList } from "./feeds.js";
 import { cleanEntry } from "./validate.js";
 import { probe } from "./blizzard.js";
 import { parseUpdate } from "./update.js";
@@ -60,19 +65,21 @@ async function memberFromRequest(request, env) {
   const key = bearer(request);
   if (!key.startsWith("hk_")) return null;
   const hash = await sha256Hex(key);
-  return env.DB.prepare("SELECT id, name FROM members WHERE key_hash = ? AND revoked = 0").bind(hash).first();
+  return env.DB.prepare("SELECT id, name, feeds FROM members WHERE key_hash = ? AND revoked = 0").bind(hash).first();
 }
 
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
 
-// Checks and stores entries for a member, from the companion app or a /heraldupdate paste.
-// An entry ID already stored by anyone is skipped, so the same entry arriving both ways posts once.
-async function storeEntries(env, memberId, raw) {
+// Checks and stores entries for a member into the given feeds, from the companion app or a
+// /heraldupdate paste. An entry ID already in a feed (from anyone) is skipped for that feed, so the
+// same entry arriving both ways posts once per feed. An entry counts as accepted if it is new to
+// at least one of the feeds.
+async function storeEntries(env, memberId, raw, feeds) {
   const ts = now();
   const recent = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM entries WHERE member_id = ? AND received_at > ?"
+    "SELECT COUNT(DISTINCT id) AS n FROM entries WHERE member_id = ? AND received_at > ?"
   ).bind(memberId, ts - DAY).first();
   if ((recent?.n ?? 0) + raw.length > MAX_ENTRIES_PER_MEMBER_PER_DAY) {
     return { error: "daily limit reached" };
@@ -90,17 +97,22 @@ async function storeEntries(env, memberId, raw) {
   let tooOld = 0;
   if (clean.length) {
     const insert = env.DB.prepare(
-      "INSERT OR IGNORE INTO entries (member_id, id, t, kind, data, received_at, rolled_up) "
-      + "SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE id = ?)"
+      "INSERT OR IGNORE INTO entries (feed, member_id, id, t, kind, data, received_at, rolled_up) "
+      + "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE feed = ? AND id = ?)"
     );
     const old = (e) => ts - e.t > ANNOUNCE_WINDOW_SECONDS;
-    const results = await env.DB.batch(
-      clean.map((e) => insert.bind(memberId, e.id, e.t, e.kind, JSON.stringify(e), ts, old(e) ? 1 : 0, e.id))
-    );
-    results.forEach((r, i) => {
-      if ((r.meta?.changes ?? 0) > 0) {
+    const statements = [];
+    for (const e of clean) {
+      for (const feed of feeds) {
+        statements.push(insert.bind(feed, memberId, e.id, e.t, e.kind, JSON.stringify(e), ts, old(e) ? 1 : 0, feed, e.id));
+      }
+    }
+    const results = await env.DB.batch(statements);
+    clean.forEach((e, i) => {
+      const slice = results.slice(i * feeds.length, (i + 1) * feeds.length);
+      if (slice.some((r) => (r.meta?.changes ?? 0) > 0)) {
         accepted++;
-        if (old(clean[i])) tooOld++;
+        if (old(e)) tooOld++;
       }
     });
   }
@@ -125,7 +137,7 @@ async function handleEntries(request, env) {
   if (!raw) return json({ error: "expected { entries: [...] }" }, 400);
   if (raw.length > MAX_ENTRIES_PER_REQUEST) return json({ error: "too many entries in one request" }, 413);
 
-  const r = await storeEntries(env, member.id, raw);
+  const r = await storeEntries(env, member.id, raw, memberFeeds(feedsFrom(env), member.feeds));
   if (r.error) return json({ error: r.error }, 429);
   return json({ accepted: r.accepted, duplicates: r.duplicates, rejected: r.rejected });
 }
@@ -155,9 +167,8 @@ async function handleInteraction(request, env) {
   const kind = classify(interaction);
   if (kind === "ping") return json(pong());
 
-  if (env.DISCORD_GUILD_ID && interaction.guild_id !== env.DISCORD_GUILD_ID) {
-    return json(reply("Herald only works in its home server."));
-  }
+  const feed = feedForGuild(feedsFrom(env), interaction.guild_id);
+  if (!feed) return json(reply("Herald isn't set up for this server."));
   if (kind === "update-command") return json(updateModal());
   if (kind !== "update-submit") return json(reply("Herald doesn't know that one."));
 
@@ -173,7 +184,7 @@ async function handleInteraction(request, env) {
   const member = await discordMember(env, user);
   if (!member || member.revoked) return json(reply("Your updates are turned off. Ask a server admin."));
 
-  const stored = await storeEntries(env, member.id, result.entries);
+  const stored = await storeEntries(env, member.id, result.entries, [feed.name]);
   if (stored.error) return json(reply("You've reached today's limit for updates. Try again tomorrow."));
 
   const chars = [...new Set(result.entries.map((e) => e.char))].slice(0, 5);
@@ -187,9 +198,20 @@ async function handleAdmin(request, env, path) {
 
   if (path === "/v1/admin/members" && request.method === "GET") {
     const { results } = await env.DB.prepare(
-      "SELECT id, name, created_at, revoked FROM members ORDER BY id"
+      "SELECT id, name, created_at, revoked, feeds FROM members ORDER BY id"
     ).all();
-    return json({ members: results });
+    return json({ members: results, feeds: feedsFrom(env).map((f) => f.name) });
+  }
+
+  // Which feeds a companion-app member's entries go to, e.g. { "feeds": "paladins,emberlight" }.
+  const setFeeds = path.match(/^\/v1\/admin\/members\/(\d+)\/feeds$/);
+  if (setFeeds && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const feeds = feedsFrom(env);
+    const list = cleanFeedList(feeds, body.feeds);
+    if (!list) return json({ error: `feeds must be from: ${feeds.map((f) => f.name).join(", ")}` }, 400);
+    const r = await env.DB.prepare("UPDATE members SET feeds = ? WHERE id = ?").bind(list, Number(setFeeds[1])).run();
+    return json({ updated: (r.meta?.changes ?? 0) > 0, feeds: list });
   }
 
   if (path === "/v1/admin/members" && request.method === "POST") {
@@ -234,14 +256,14 @@ async function handleAdmin(request, env, path) {
 // Discord
 // ---------------------------------------------------------------------------
 
-async function postToDiscord(env, payload) {
+async function postToDiscord(webhook, payload) {
   const body = JSON.stringify({
     username: "Herald",
     allowed_mentions: { parse: [] },   // never ping anyone, whatever the text says
     ...payload,
   });
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(env.DISCORD_WEBHOOK_URL + "?wait=true", {
+    const res = await fetch(webhook + "?wait=true", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
@@ -261,21 +283,43 @@ async function postToDiscord(env, payload) {
 // Scheduled jobs
 // ---------------------------------------------------------------------------
 
-async function runRollup(env) {
+// Runs a job for every feed; one feed failing (e.g. a deleted webhook) doesn't stop the others.
+async function eachFeed(env, job) {
+  const out = {};
+  for (const feed of feedsFrom(env)) {
+    try {
+      out[feed.name] = feed.webhook ? await job(feed) : "no webhook set";
+    } catch (err) {
+      console.error(`${feed.name}:`, err);
+      out[feed.name] = { error: String(err.message ?? err) };
+    }
+  }
+  return out;
+}
+
+async function rollupFeed(env, feed) {
+  // Entries that waited longer than the announce window (e.g. while a feed had no webhook yet)
+  // are marked done without posting, so a new feed doesn't start with a flood of stale news.
+  await env.DB.prepare(
+    "UPDATE entries SET rolled_up = 1 WHERE feed = ? AND rolled_up = 0 AND t < ?"
+  ).bind(feed.name, now() - ANNOUNCE_WINDOW_SECONDS).run();
+
   const { results } = await env.DB.prepare(
-    "SELECT member_id, id, data FROM entries WHERE rolled_up = 0 ORDER BY t LIMIT ?"
-  ).bind(ROLLUP_BATCH).all();
+    "SELECT member_id, id, data FROM entries WHERE feed = ? AND rolled_up = 0 ORDER BY t LIMIT ?"
+  ).bind(feed.name, ROLLUP_BATCH).all();
   if (!results.length) return { posted: 0 };
 
   const entries = results.map((r) => JSON.parse(r.data));
   for (const payload of buildRollup(entries)) {
-    await postToDiscord(env, payload);
+    await postToDiscord(feed.webhook, payload);
   }
 
-  const mark = env.DB.prepare("UPDATE entries SET rolled_up = 1 WHERE member_id = ? AND id = ?");
-  await env.DB.batch(results.map((r) => mark.bind(r.member_id, r.id)));
+  const mark = env.DB.prepare("UPDATE entries SET rolled_up = 1 WHERE feed = ? AND member_id = ? AND id = ?");
+  await env.DB.batch(results.map((r) => mark.bind(feed.name, r.member_id, r.id)));
   return { posted: results.length };
 }
+
+const runRollup = (env) => eachFeed(env, (feed) => rollupFeed(env, feed));
 
 // Local date and hour in the recap time zone (handles daylight saving).
 function localClock(timeZone, date = new Date()) {
@@ -302,24 +346,27 @@ async function runRecap(env, force = false) {
   const clock = localClock(timeZone);
   if (!force && clock.hour !== hour) return { recap: "not time" };
 
-  const last = await env.DB.prepare("SELECT value FROM state WHERE key = 'last_recap'").first();
-  if (!force && last?.value === clock.date) return { recap: "already posted" };
+  return eachFeed(env, async (feed) => {
+    const key = `last_recap:${feed.name}`;
+    const last = await env.DB.prepare("SELECT value FROM state WHERE key = ?").bind(key).first();
+    if (!force && last?.value === clock.date) return { recap: "already posted" };
 
-  // The recap covers the day that just ended: the last 24 hours of entries.
-  const since = now() - DAY;
-  const { results } = await env.DB.prepare(
-    "SELECT data FROM entries WHERE t > ? ORDER BY t"
-  ).bind(since).all();
-  const entries = results.map((r) => JSON.parse(r.data));
+    // The recap covers the day that just ended: the last 24 hours of this feed's entries.
+    const since = now() - DAY;
+    const { results } = await env.DB.prepare(
+      "SELECT data FROM entries WHERE feed = ? AND t > ? ORDER BY t"
+    ).bind(feed.name, since).all();
+    const entries = results.map((r) => JSON.parse(r.data));
 
-  const label = dayLabel(timeZone, new Date(Date.now() - 3 * 3600 * 1000)); // name it for the evening before
-  for (const payload of buildRecap(entries, label)) {
-    await postToDiscord(env, payload);
-  }
-  await env.DB.prepare(
-    "INSERT INTO state (key, value) VALUES ('last_recap', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ).bind(clock.date).run();
-  return { recap: "posted", entries: entries.length };
+    const label = dayLabel(timeZone, new Date(Date.now() - 3 * 3600 * 1000)); // name it for the evening before
+    for (const payload of buildRecap(entries, label)) {
+      await postToDiscord(feed.webhook, payload);
+    }
+    await env.DB.prepare(
+      "INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).bind(key, clock.date).run();
+    return { recap: "posted", entries: entries.length };
+  });
 }
 
 // ---------------------------------------------------------------------------

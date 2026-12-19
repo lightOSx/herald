@@ -3,7 +3,7 @@
 //
 // Settings (wrangler.toml [vars], not secret):
 //   DISCORD_PUBLIC_KEY   checks that requests really come from Discord
-//   DISCORD_GUILD_ID     the only server Herald answers in
+//   FEEDS                the Discord servers Herald answers in, one feed each (see feeds.js)
 
 export const UPDATE_COMMAND = {
   name: "heraldupdate",
