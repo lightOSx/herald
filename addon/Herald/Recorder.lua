@@ -400,7 +400,7 @@ end
 -- Entries for the current character, newest first.
 function Recorder.Recent(limit)
     local name, realm = PlayerIdentity()
-    -- Before 0.5.2, two-word names were saved as just the first word ("Aldric"), sometimes
+    -- Before 0.6.0, two-word names were saved as just the first word ("Aldric"), sometimes
     -- with the second word as the realm. Keep showing those entries too.
     local firstWord = UnitName("player")
     local out = {}
