@@ -1,0 +1,21 @@
+# Herald relay on Cloudflare Workers (free plan).
+name = "herald-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Roll-up every 30 minutes. The same run checks whether it's time for the nightly recap.
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+RECAP_TIMEZONE = "America/New_York"
+RECAP_HOUR = "2"
+# The Herald Discord app (not secret). Each community running a relay puts its own here.
+DISCORD_APPLICATION_ID = "1583510551215214686"
+DISCORD_PUBLIC_KEY = "567017df77aa1bfd0950e83ee73e8139be1cbdb1000d9f689b7280a4e2956ba3"
+DISCORD_GUILD_ID = "1582874433666945076"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "herald"
+database_id = "6888bdca-e8f7-4f66-9c77-024175c535e7"

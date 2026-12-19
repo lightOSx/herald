@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: Herald
+## Notes: Your journey, shared with your community. Records level-ups, loot, discoveries, professions, reputation, honorable kills and falls.
+## Author: lightosx
+## Version: 0.5.1
+## IconTexture: Interface\Icons\INV_Misc_Book_09
+## SavedVariables: HeraldDB
+## SavedVariablesPerCharacter: HeraldCharDB
+## AddonCompartmentFunc: Herald_OnAddonCompartmentClick
+
+Core.lua
+Theme.lua
+Recorder.lua
+Window.lua

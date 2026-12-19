@@ -1,0 +1,6 @@
+{
+  "name": "luacheck-syntax",
+  "private": true,
+  "description": "Syntax check for the addons' Lua (Lua 5.1) without a Lua install: npm install, then node check.js ../../addon/*/*.lua",
+  "dependencies": { "luaparse": "0.3.1" }
+}

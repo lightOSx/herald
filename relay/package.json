@@ -1,0 +1,15 @@
+{
+  "name": "herald-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute herald --remote --file=schema.sql",
+    "admin": "node scripts/admin.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
